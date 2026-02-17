@@ -3,6 +3,11 @@
    ANTI DINDING BAK + ULTRASONIC FILTER PERMUKAAN AIR
 */
 
+#include <TinyGPSPlus.h>
+
+TinyGPSPlus gps;
+HardwareSerial gpsSerial(2);
+
 ////////////////////////////////////////
 //               PIN SETUP            //
 ////////////////////////////////////////
@@ -177,7 +182,10 @@ long scanKanan() {
 ////////////////////////////////////////
 
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(9600);
+  Serial.println("Inisialisasi GPS...");
+  gpsSerial.begin(9600);  // otomatis pakai RX2 TX2
+  Serial.println("GPS Start...");
 
   pinMode(IN_1, OUTPUT);
   pinMode(IN_2, OUTPUT);
@@ -203,6 +211,34 @@ void setup() {
 ////////////////////////////////////////
 
 void loop() {
+
+  while (gpsSerial.available()) {
+    gps.encode(gpsSerial.read());
+  }
+
+  if (gps.location.isUpdated()) {
+    double lat = gps.location.lat();
+    double lng = gps.location.lng();
+    Serial.print("Latitude: ");
+    Serial.println(lat, 6);
+
+    Serial.print("Longitude: ");
+    Serial.println(lng, 6);
+
+    Serial.print("Satellites: ");
+    Serial.println(gps.satellites.value());
+
+    Serial.println("-------------------");
+
+    Serial.println();
+    Serial.print("Google Maps Link: ");
+    Serial.print("https://www.google.com/maps?q=");
+    Serial.print(lat, 6);
+    Serial.print(",");
+    Serial.println(lng, 6);
+    Serial.println("================================");
+    Serial.println();
+  }
 
   long kiri = scanKiri();
   long tengah = scanTengah();
