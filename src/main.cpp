@@ -1,6 +1,8 @@
 /*
-   SOCCER ROBOT – AUTO SCOOP + SERVO SCAN
-   ANTI DINDING BAK + ULTRASONIC FILTER PERMUKAAN AIR
+   SOCCER ROBOT – DEBUG VERSION
+   + SMOOTH SERVO
+   + AUTO RETURN 30 DETIK
+   + RETRY HOME GPS
 */
 
 #include <TinyGPSPlus.h>
@@ -11,7 +13,7 @@ HardwareSerial gpsSerial(2);
 Servo servoScan;
 
 ////////////////////////////////////////
-// PIN SETUP
+// PIN
 ////////////////////////////////////////
 
 #define IN_1 27
@@ -19,64 +21,102 @@ Servo servoScan;
 #define IN_3 32
 #define IN_4 33
 
-#define TRIG 5
-#define ECHO 18
+#define ENA 25
+#define ENB 26
+
+#define TRIG 21
+#define ECHO 22
 #define BUZZER 19
 #define SERVO_PIN 15
 
 ////////////////////////////////////////
-// BUZZER TIMER
+// GLOBAL
 ////////////////////////////////////////
 
-unsigned long lastBeep = 0;
-const unsigned long BUZZ_INTERVAL = 5000; // 5 detik
+double homeLat = 0.0;
+double homeLng = 0.0;
+bool homeSet = false;
+bool returningHome = false;
+
+unsigned long operationStartTime = 0;
+const unsigned long OPERATION_DURATION = 30000;
+
+unsigned long returnBeepTimer = 0;
+const unsigned long RETURN_BEEP_INTERVAL = 1000;
+
+unsigned long gpsWaitBeepTimer = 0;
+const unsigned long GPS_WAIT_BEEP_INTERVAL = 3000;
+
+const double HOME_ARRIVE_DISTANCE = 2.5;
+
+int currentAngle = 90;
 
 ////////////////////////////////////////
 // MOTOR
 ////////////////////////////////////////
 
-void majuCepat() {
+void motorSpeed(int leftSpeed, int rightSpeed) {
+  analogWrite(ENA, leftSpeed);
+  analogWrite(ENB, rightSpeed);
+}
+
+void majuKanan() {
+  Serial.println("MOTOR: MAJU KANAN");
   digitalWrite(IN_1, HIGH);
   digitalWrite(IN_2, LOW);
+}
+void majuKiri() {
+  Serial.println("MOTOR: MAJU KIRI");
+  digitalWrite(IN_3, HIGH);
+  digitalWrite(IN_4, LOW);
+}
+
+void mundurKanan() {
+  Serial.println("MOTOR: MUNDUR KANAN");
+  digitalWrite(IN_1, LOW);
+  digitalWrite(IN_2, HIGH);
+}
+void mundurKiri() {
+  Serial.println("MOTOR: MUNDUR KIRI");
   digitalWrite(IN_3, LOW);
   digitalWrite(IN_4, HIGH);
 }
 
 void majuPelan() {
-  digitalWrite(IN_1, HIGH);
-  digitalWrite(IN_2, LOW);
-  digitalWrite(IN_3, LOW);
-  digitalWrite(IN_4, HIGH);
-  delay(10);
+  Serial.println("MOTOR: MAJU PELAN");
+  majuKanan();
+  majuKiri();
+  motorSpeed(130, 130);
+}
+
+void mundur() {
+  Serial.println("MOTOR: MUNDUR");
+  mundurKanan();
+  mundurKiri();
+  motorSpeed(130, 130);
 }
 
 void belokKiri() {
-  digitalWrite(IN_1, LOW);
-  digitalWrite(IN_2, HIGH);
-  digitalWrite(IN_3, LOW);
-  digitalWrite(IN_4, HIGH);
+  Serial.println("MOTOR: BELOK KIRI");
+  majuKanan();
+  mundurKiri();
+  motorSpeed(140, 140);
 }
 
 void belokKanan() {
-  digitalWrite(IN_1, HIGH);
-  digitalWrite(IN_2, LOW);
-  digitalWrite(IN_3, HIGH);
-  digitalWrite(IN_4, LOW);
-}
-
-void mundurSedikit() {
-  digitalWrite(IN_1, LOW);
-  digitalWrite(IN_2, HIGH);
-  digitalWrite(IN_3, HIGH);
-  digitalWrite(IN_4, LOW);
-  delay(300);
+  Serial.println("MOTOR: BELOK KANAN");
+  majuKiri();
+  mundurKanan();
+  motorSpeed(140, 140);
 }
 
 void berhenti() {
-  digitalWrite(IN_1, LOW);
-  digitalWrite(IN_2, LOW);
-  digitalWrite(IN_3, LOW);
-  digitalWrite(IN_4, LOW);
+  Serial.println("MOTOR: STOP");
+  motorSpeed(0, 0);
+  digitalWrite(IN_1, HIGH);
+  digitalWrite(IN_2, HIGH);
+  digitalWrite(IN_3, HIGH);
+  digitalWrite(IN_4, HIGH);
 }
 
 ////////////////////////////////////////
@@ -93,65 +133,82 @@ void beep(int dur = 100) {
 // ULTRASONIC
 ////////////////////////////////////////
 
-long bacaUltrasonikRaw() {
+long bacaUltrasonik() {
   digitalWrite(TRIG, LOW);
   delayMicroseconds(2);
-
   digitalWrite(TRIG, HIGH);
   delayMicroseconds(10);
   digitalWrite(TRIG, LOW);
 
   long durasi = pulseIn(ECHO, HIGH);
-  return durasi * 0.034 / 2;
+  long jarak = durasi * 0.034 / 2;
+
+  Serial.print("Ultrasonic: ");
+  Serial.print(jarak);
+  Serial.println(" cm");
+
+  return jarak;
 }
 
-long bacaUltrasonikFiltered() {
-  long data[5];
+////////////////////////////////////////
+// SERVO SMOOTH SCAN
+////////////////////////////////////////
 
-  for (int i = 0; i < 5; i++) {
-    data[i] = bacaUltrasonikRaw();
-    delay(10);
-  }
+long scan(int targetAngle) {
 
-  for (int i = 0; i < 4; i++) {
-    for (int j = i + 1; j < 5; j++) {
-      if (data[j] < data[i]) {
-        long tmp = data[i];
-        data[i] = data[j];
-        data[j] = tmp;
-      }
+  Serial.print("Servo ke: ");
+  Serial.println(targetAngle);
+
+  if (currentAngle < targetAngle) {
+    for (int a = currentAngle; a <= targetAngle; a += 3) {
+      servoScan.write(a);
+      delay(15);
+    }
+  } else {
+    for (int a = currentAngle; a >= targetAngle; a -= 3) {
+      servoScan.write(a);
+      delay(15);
     }
   }
 
-  long median = data[2];
+  currentAngle = targetAngle;
 
-  if (median > 60) {
-    return 999;
+  delay(500);
+  return bacaUltrasonik();
+}
+
+////////////////////////////////////////
+// SET HOME
+////////////////////////////////////////
+
+void trySetHome() {
+
+  if (homeSet) return;
+
+  if (gps.location.isValid()) {
+
+    homeLat = gps.location.lat();
+    homeLng = gps.location.lng();
+    homeSet = true;
+
+    Serial.println("HOME SET BERHASIL!");
+    Serial.print("Lat: "); Serial.println(homeLat, 6);
+    Serial.print("Lng: "); Serial.println(homeLng, 6);
+
+    beep(150);
+    delay(200);
+    beep(150);
+
+    operationStartTime = millis();
   }
+  else {
 
-  return median;
-}
-
-////////////////////////////////////////
-// SERVO SCAN
-////////////////////////////////////////
-
-long scanKiri() {
-  servoScan.write(130);
-  delay(300);
-  return bacaUltrasonikFiltered();
-}
-
-long scanTengah() {
-  servoScan.write(90);
-  delay(250);
-  return bacaUltrasonikFiltered();
-}
-
-long scanKanan() {
-  servoScan.write(50);
-  delay(300);
-  return bacaUltrasonikFiltered();
+    if (millis() - gpsWaitBeepTimer > GPS_WAIT_BEEP_INTERVAL) {
+      Serial.println("Menunggu GPS fix...");
+      beep(50);
+      gpsWaitBeepTimer = millis();
+    }
+  }
 }
 
 ////////////////////////////////////////
@@ -167,21 +224,54 @@ void setup() {
   pinMode(IN_2, OUTPUT);
   pinMode(IN_3, OUTPUT);
   pinMode(IN_4, OUTPUT);
+  pinMode(ENA, OUTPUT);
+  pinMode(ENB, OUTPUT);
 
   pinMode(TRIG, OUTPUT);
   pinMode(ECHO, INPUT);
 
   pinMode(BUZZER, OUTPUT);
-  digitalWrite(BUZZER, LOW);
+  digitalWrite(BUZZER, HIGH);
 
   servoScan.attach(SERVO_PIN);
   servoScan.write(90);
 
-  // 🔊 INIT BEEP 3x
-  for (int i = 0; i < 3; i++) {
-    beep(150);
-    delay(200);
+  ////////////////////////////////////////
+  // 🔥 TEST ULTRASONIC
+  ////////////////////////////////////////
+
+  Serial.println("=== TEST ULTRASONIC ===");
+
+  for (int i = 0; i < 5; i++) {
+
+    long jarak = bacaUltrasonik();
+
+    Serial.print("Baca ke-");
+    Serial.print(i + 1);
+    Serial.print(": ");
+    Serial.print(jarak);
+    Serial.println(" cm");
+
+    delay(1000);
   }
+
+   ////////////////////////////////////////
+  // 🔥 TEST MOTOR SEBELUM OPERASI
+  ////////////////////////////////////////
+
+  Serial.println("TEST MOTOR MULAI");
+
+  majuPelan();
+  delay(3000);
+
+  Serial.println("TEST MOTOR SELESAI");
+  beep(200);
+  delay(200);
+  beep(200);
+
+  Serial.println("Menunggu GPS fix...");
+
+  Serial.println("SYSTEM START");
 }
 
 ////////////////////////////////////////
@@ -190,55 +280,120 @@ void setup() {
 
 void loop() {
 
-  // GPS update
   while (gpsSerial.available()) {
     gps.encode(gpsSerial.read());
   }
 
-  // 🔊 Beep tiap 5 detik (operasional)
-  if (millis() - lastBeep > BUZZ_INTERVAL) {
-    beep(80);
-    lastBeep = millis();
+  Serial.println("----- LOOP -----");
+
+  if (!homeSet) {
+    trySetHome();
+    berhenti();
+    return;
   }
 
-  long kiri = scanKiri();
-  long tengah = scanTengah();
-  long kanan = scanKanan();
+  if (!returningHome &&
+      millis() - operationStartTime >= OPERATION_DURATION) {
 
-  Serial.print("Kiri: ");   Serial.print(kiri);
+    Serial.println("AUTO RETURN AKTIF!");
+    returningHome = true;
+  }
+
+  ////////////////////////////////////////
+  // MODE RETURN
+  ////////////////////////////////////////
+
+  if (returningHome) {
+
+    double distanceToHome =
+      TinyGPSPlus::distanceBetween(
+        gps.location.lat(),
+        gps.location.lng(),
+        homeLat,
+        homeLng
+      );
+
+    double courseToHome =
+      TinyGPSPlus::courseTo(
+        gps.location.lat(),
+        gps.location.lng(),
+        homeLat,
+        homeLng
+      );
+
+    Serial.print("Distance to HOME: ");
+    Serial.println(distanceToHome);
+
+    if (millis() - returnBeepTimer > RETURN_BEEP_INTERVAL) {
+      Serial.println("Beep return");
+      beep(80);
+      returnBeepTimer = millis();
+    }
+
+    if (distanceToHome < HOME_ARRIVE_DISTANCE) {
+
+      Serial.println("SAMPAI HOME!");
+
+      berhenti();
+      beep(3000);
+      delay(60000);
+
+      while (true) {
+        berhenti();
+      }
+    }
+
+    double currentCourse = gps.course.deg();
+    double selisih = courseToHome - currentCourse;
+
+    if (selisih > 180) selisih -= 360;
+    if (selisih < -180) selisih += 360;
+
+    Serial.print("Heading Error: ");
+    Serial.println(selisih);
+
+    if (abs(selisih) < 10) {
+      majuPelan();
+    }
+    else if (selisih > 0) {
+      belokKanan();
+    }
+    else {
+      belokKiri();
+    }
+
+    return;
+  }
+
+  ////////////////////////////////////////
+  // MODE NORMAL
+  ////////////////////////////////////////
+
+  Serial.println("MODE: NORMAL");
+
+  long kiri = scan(130);
+  long tengah = scan(90);
+  long kanan = scan(50);
+
+  Serial.print("Kiri: "); Serial.print(kiri);
   Serial.print(" | Tengah: "); Serial.print(tengah);
-  Serial.print(" | Kanan: ");  Serial.println(kanan);
+  Serial.print(" | Kanan: "); Serial.println(kanan);
 
   long minJarak = min(kiri, min(tengah, kanan));
 
   if (minJarak > 40) {
-    majuCepat();
-    return;
+    Serial.println("Jalan Maju");
+    majuPelan();
   }
-
-  if (minJarak == kiri) {
+  else if (minJarak == kiri) {
     belokKiri();
-    delay(200);
   }
   else if (minJarak == kanan) {
     belokKanan();
-    delay(200);
   }
   else {
-    if (tengah > 20) {
-      majuCepat();
-    }
-    else if (tengah > 10) {
-      majuPelan();
-    }
-    else {
-      majuPelan();
-      delay(500);
-      mundurSedikit();
-      berhenti();
-      delay(500);
-    }
+    berhenti();
   }
 
-  delay(60);
+  delay(80);
 }
