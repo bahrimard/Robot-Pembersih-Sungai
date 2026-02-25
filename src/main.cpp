@@ -4,12 +4,14 @@
 */
 
 #include <TinyGPSPlus.h>
+#include <ESP32Servo.h>
 
 TinyGPSPlus gps;
 HardwareSerial gpsSerial(2);
+Servo servoScan;
 
 ////////////////////////////////////////
-//               PIN SETUP            //
+// PIN SETUP
 ////////////////////////////////////////
 
 #define IN_1 27
@@ -19,18 +21,18 @@ HardwareSerial gpsSerial(2);
 
 #define TRIG 5
 #define ECHO 18
-
-#define BUZZER 19   // Buzzer pin
-
-////////////////////////////////////////
-//             SERVO SETUP            //
-////////////////////////////////////////
-#include <ESP32Servo.h>
-Servo servoScan;
+#define BUZZER 19
 #define SERVO_PIN 15
 
 ////////////////////////////////////////
-//          FUNGSI MOTOR              //
+// BUZZER TIMER
+////////////////////////////////////////
+
+unsigned long lastBeep = 0;
+const unsigned long BUZZ_INTERVAL = 5000; // 5 detik
+
+////////////////////////////////////////
+// MOTOR
 ////////////////////////////////////////
 
 void majuCepat() {
@@ -78,38 +80,17 @@ void berhenti() {
 }
 
 ////////////////////////////////////////
-//           FUNGSI BUZZER            //
+// BUZZER
 ////////////////////////////////////////
 
-void buzzerBeep() {
-  // digitalWrite(BUZZER, HIGH);
-  // delay(100);
-  // digitalWrite(BUZZER, LOW);
-}
-
-void buzzerDoubleBeep() {
-  // for (int i = 0; i < 2; i++) {
-  //   digitalWrite(BUZZER, HIGH);
-  //   delay(80);
-  //   digitalWrite(BUZZER, LOW);
-  //   delay(80);
-  // }
-}
-
-void buzzerSerok() {
-  // digitalWrite(BUZZER, HIGH);
-  // delay(200);
-  // digitalWrite(BUZZER, LOW);
-}
-
-void buzzerWarning() {
-  // digitalWrite(BUZZER, HIGH);
-  // delay(1000);
-  // digitalWrite(BUZZER, LOW);
+void beep(int dur = 100) {
+  digitalWrite(BUZZER, LOW);
+  delay(dur);
+  digitalWrite(BUZZER, HIGH);
 }
 
 ////////////////////////////////////////
-//    ULTRASONIC RAW + FILTER AIR     //
+// ULTRASONIC
 ////////////////////////////////////////
 
 long bacaUltrasonikRaw() {
@@ -121,8 +102,7 @@ long bacaUltrasonikRaw() {
   digitalWrite(TRIG, LOW);
 
   long durasi = pulseIn(ECHO, HIGH);
-  long cm = durasi * 0.034 / 2;
-  return cm;
+  return durasi * 0.034 / 2;
 }
 
 long bacaUltrasonikFiltered() {
@@ -133,7 +113,6 @@ long bacaUltrasonikFiltered() {
     delay(10);
   }
 
-  // Sorting
   for (int i = 0; i < 4; i++) {
     for (int j = i + 1; j < 5; j++) {
       if (data[j] < data[i]) {
@@ -146,9 +125,7 @@ long bacaUltrasonikFiltered() {
 
   long median = data[2];
 
-  // Anti dinding bak
   if (median > 60) {
-    buzzerWarning();   // beri tanda dinding
     return 999;
   }
 
@@ -156,12 +133,12 @@ long bacaUltrasonikFiltered() {
 }
 
 ////////////////////////////////////////
-//           SERVO SCAN               //
+// SERVO SCAN
 ////////////////////////////////////////
 
 long scanKiri() {
   servoScan.write(130);
-  delay(350);
+  delay(300);
   return bacaUltrasonikFiltered();
 }
 
@@ -173,19 +150,18 @@ long scanTengah() {
 
 long scanKanan() {
   servoScan.write(50);
-  delay(350);
+  delay(300);
   return bacaUltrasonikFiltered();
 }
 
 ////////////////////////////////////////
-//               SETUP                //
+// SETUP
 ////////////////////////////////////////
 
 void setup() {
+
   Serial.begin(9600);
-  Serial.println("Inisialisasi GPS...");
-  gpsSerial.begin(9600);  // otomatis pakai RX2 TX2
-  Serial.println("GPS Start...");
+  gpsSerial.begin(9600);
 
   pinMode(IN_1, OUTPUT);
   pinMode(IN_2, OUTPUT);
@@ -196,48 +172,33 @@ void setup() {
   pinMode(ECHO, INPUT);
 
   pinMode(BUZZER, OUTPUT);
-  digitalWrite(BUZZER, HIGH);
+  digitalWrite(BUZZER, LOW);
 
   servoScan.attach(SERVO_PIN);
   servoScan.write(90);
-  digitalWrite(BUZZER, LOW);
-  delay(100);
-  digitalWrite(BUZZER, HIGH);
-  delay(500);
+
+  // 🔊 INIT BEEP 3x
+  for (int i = 0; i < 3; i++) {
+    beep(150);
+    delay(200);
+  }
 }
 
 ////////////////////////////////////////
-//                LOOP                //
+// LOOP
 ////////////////////////////////////////
 
 void loop() {
 
+  // GPS update
   while (gpsSerial.available()) {
     gps.encode(gpsSerial.read());
   }
 
-  if (gps.location.isUpdated()) {
-    double lat = gps.location.lat();
-    double lng = gps.location.lng();
-    Serial.print("Latitude: ");
-    Serial.println(lat, 6);
-
-    Serial.print("Longitude: ");
-    Serial.println(lng, 6);
-
-    Serial.print("Satellites: ");
-    Serial.println(gps.satellites.value());
-
-    Serial.println("-------------------");
-
-    Serial.println();
-    Serial.print("Google Maps Link: ");
-    Serial.print("https://www.google.com/maps?q=");
-    Serial.print(lat, 6);
-    Serial.print(",");
-    Serial.println(lng, 6);
-    Serial.println("================================");
-    Serial.println();
+  // 🔊 Beep tiap 5 detik (operasional)
+  if (millis() - lastBeep > BUZZ_INTERVAL) {
+    beep(80);
+    lastBeep = millis();
   }
 
   long kiri = scanKiri();
@@ -257,12 +218,10 @@ void loop() {
 
   if (minJarak == kiri) {
     belokKiri();
-    buzzerBeep();
     delay(200);
   }
   else if (minJarak == kanan) {
     belokKanan();
-    buzzerBeep();
     delay(200);
   }
   else {
@@ -275,9 +234,6 @@ void loop() {
     else {
       majuPelan();
       delay(500);
-
-      buzzerSerok(); // Berhasil serok
-
       mundurSedikit();
       berhenti();
       delay(500);
