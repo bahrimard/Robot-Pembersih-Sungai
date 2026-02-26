@@ -133,48 +133,117 @@ void beep(int dur = 100) {
 // ULTRASONIC
 ////////////////////////////////////////
 
-long bacaUltrasonik() {
+// long bacaUltrasonik() {
+//   digitalWrite(TRIG, LOW);
+//   delayMicroseconds(2);
+//   digitalWrite(TRIG, HIGH);
+//   delayMicroseconds(10);
+//   digitalWrite(TRIG, LOW);
+
+//   long durasi = pulseIn(ECHO, HIGH);
+//   long jarak = durasi * 0.034 / 2;
+
+//   Serial.print("Ultrasonic: ");
+//   Serial.print(jarak);
+//   Serial.println(" cm");
+
+//   return jarak;
+// }
+
+////////////////////////////////////////
+//    ULTRASONIC RAW + FILTER AIR     //
+////////////////////////////////////////
+
+long bacaUltrasonikRaw() {
   digitalWrite(TRIG, LOW);
   delayMicroseconds(2);
+
   digitalWrite(TRIG, HIGH);
   delayMicroseconds(10);
   digitalWrite(TRIG, LOW);
 
   long durasi = pulseIn(ECHO, HIGH);
-  long jarak = durasi * 0.034 / 2;
+  long cm = durasi * 0.034 / 2;
+  return cm;
+}
 
-  Serial.print("Ultrasonic: ");
-  Serial.print(jarak);
-  Serial.println(" cm");
+long bacaUltrasonikFiltered() {
+  long data[5];
 
-  return jarak;
+  for (int i = 0; i < 5; i++) {
+    data[i] = bacaUltrasonikRaw();
+    delay(10);
+  }
+
+  // Sorting
+  for (int i = 0; i < 4; i++) {
+    for (int j = i + 1; j < 5; j++) {
+      if (data[j] < data[i]) {
+        long tmp = data[i];
+        data[i] = data[j];
+        data[j] = tmp;
+      }
+    }
+  }
+
+  long median = data[2];
+
+  // Anti dinding bak
+  if (median > 60) {
+    beep(1000);   // beri tanda dinding
+    return 999;
+  }
+
+  return median;
 }
 
 ////////////////////////////////////////
 // SERVO SMOOTH SCAN
 ////////////////////////////////////////
 
-long scan(int targetAngle) {
+// long scan(int targetAngle) {
 
-  Serial.print("Servo ke: ");
-  Serial.println(targetAngle);
+//   Serial.print("Servo ke: ");
+//   Serial.println(targetAngle);
 
-  if (currentAngle < targetAngle) {
-    for (int a = currentAngle; a <= targetAngle; a += 3) {
-      servoScan.write(a);
-      delay(15);
-    }
-  } else {
-    for (int a = currentAngle; a >= targetAngle; a -= 3) {
-      servoScan.write(a);
-      delay(15);
-    }
-  }
+//   if (currentAngle < targetAngle) {
+//     for (int a = currentAngle; a <= targetAngle; a += 3) {
+//       servoScan.write(a);
+//       delay(15);
+//     }
+//   } else {
+//     for (int a = currentAngle; a >= targetAngle; a -= 3) {
+//       servoScan.write(a);
+//       delay(15);
+//     }
+//   }
 
-  currentAngle = targetAngle;
+//   currentAngle = targetAngle;
 
-  delay(500);
-  return bacaUltrasonik();
+//   delay(500);
+//   return bacaUltrasonik();
+// }
+
+////////////////////////////////////////
+//           SERVO SCAN               //
+////////////////////////////////////////
+
+long scanKiri() {
+  servoScan.write(130);
+  delay(350);
+  return bacaUltrasonikFiltered();
+}
+
+long scanTengah() {
+  servoScan.write(90);
+  delay(250);
+  return bacaUltrasonikFiltered();
+}
+
+long scanKanan() {
+  servoScan.write(50);
+  delay(350);
+  return bacaUltrasonikFiltered();
 }
 
 ////////////////////////////////////////
@@ -185,13 +254,14 @@ void trySetHome() {
 
   if (homeSet) return;
 
-  if (gps.location.isValid()) {
+  if (gps.location.isValid() &&
+      gps.location.age() < 2000) {   // data fresh < 2 detik
 
     homeLat = gps.location.lat();
     homeLng = gps.location.lng();
     homeSet = true;
 
-    Serial.println("HOME SET BERHASIL!");
+    Serial.println("HOME SET BERHASIL DI-LOCK!");
     Serial.print("Lat: "); Serial.println(homeLat, 6);
     Serial.print("Lng: "); Serial.println(homeLng, 6);
 
@@ -244,7 +314,7 @@ void setup() {
 
   for (int i = 0; i < 5; i++) {
 
-    long jarak = bacaUltrasonik();
+    long jarak = bacaUltrasonikFiltered();
 
     Serial.print("Baca ke-");
     Serial.print(i + 1);
@@ -263,6 +333,8 @@ void setup() {
 
   majuPelan();
   delay(3000);
+  mundur();
+  delay(3000);
 
   Serial.println("TEST MOTOR SELESAI");
   beep(200);
@@ -270,6 +342,16 @@ void setup() {
   beep(200);
 
   Serial.println("Menunggu GPS fix...");
+  
+  while (!homeSet) {
+    while (gpsSerial.available()) {
+      gps.encode(gpsSerial.read());
+    }
+    trySetHome();
+    Serial.print("Satellites: ");
+    Serial.println(gps.satellites.value());
+    delay(200); // biar nggak terlalu ngebut
+  }
 
   Serial.println("SYSTEM START");
 }
@@ -371,9 +453,13 @@ void loop() {
 
   Serial.println("MODE: NORMAL");
 
-  long kiri = scan(130);
-  long tengah = scan(90);
-  long kanan = scan(50);
+  // long kiri = scan(130);
+  // long tengah = scan(90);
+  // long kanan = scan(50);
+
+  long kiri = scanKiri();
+  long tengah = scanTengah();
+  long kanan = scanKanan();
 
   Serial.print("Kiri: "); Serial.print(kiri);
   Serial.print(" | Tengah: "); Serial.print(tengah);
